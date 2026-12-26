@@ -1,41 +1,45 @@
-"""AI/IPC client package for SuperMarioBros-C."""
+"""Public exports for the SuperMarioBros-C AI application package.
 
-from .renderer import (
-    SFB_BYTES_PER_PIXEL,
-    SFB_DEFAULT_SEM_FREE_NAME,
-    SFB_DEFAULT_SEM_READY_NAME,
-    SFB_DEFAULT_SHM_NAME,
-    SFB_FRAME_SIZE,
-    SFB_HEADER_FORMAT,
-    SFB_HEADER_SIZE,
-    SFB_HEIGHT,
-    SFB_MAGIC,
-    SFB_PIXEL_COUNT,
-    SFB_TOTAL_SIZE,
-    SFB_VERSION,
-    SFB_WIDTH,
-    FrameRenderer,
-    SfbHeader,
-    SharedFrameBufferError,
-    SharedFrameBufferReader,
-)
+Uses lazy attribute resolution (PEP 562) so importing ``AI.controller`` does
+not pull in ``renderer`` or ``numpy``, and importing ``AI.renderer`` does not
+pull in ``controller`` or ``pygame``.
+"""
 
-__all__ = [
-    "SFB_WIDTH",
-    "SFB_HEIGHT",
-    "SFB_PIXEL_COUNT",
-    "SFB_BYTES_PER_PIXEL",
-    "SFB_FRAME_SIZE",
-    "SFB_MAGIC",
-    "SFB_VERSION",
-    "SFB_HEADER_FORMAT",
-    "SFB_HEADER_SIZE",
-    "SFB_TOTAL_SIZE",
-    "SFB_DEFAULT_SHM_NAME",
-    "SFB_DEFAULT_SEM_FREE_NAME",
-    "SFB_DEFAULT_SEM_READY_NAME",
-    "SfbHeader",
-    "SharedFrameBufferError",
-    "SharedFrameBufferReader",
-    "FrameRenderer",
-]
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .controller import Controller, ControllerButton
+    from .renderer import Renderer
+
+__all__ = ["Renderer", "Controller", "ControllerButton"]
+
+
+def __getattr__(name: str) -> Any:
+    """
+    Lazily resolve top-level package exports on first access.
+
+    Args:
+        name (str): Attribute name requested from the ``AI`` package.
+
+    Returns:
+        Any: Exported ``Renderer``, ``Controller``, or ``ControllerButton`` class.
+
+    Raises:
+        AttributeError: If ``name`` is not a public export of ``AI``.
+
+    Side Effects:
+        Imports only the subpackage required for the requested symbol.
+
+    Used By:
+        Callers running ``from AI import Renderer`` or ``from AI import Controller``.
+    """
+    if name == "Renderer":
+        from .renderer import Renderer
+        return Renderer
+    if name == "Controller":
+        from .controller import Controller
+        return Controller
+    if name == "ControllerButton":
+        from .controller import ControllerButton
+        return ControllerButton
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
