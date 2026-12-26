@@ -1,0 +1,41 @@
+"""AI/IPC client package for SuperMarioBros-C."""
+
+from .renderer import (
+    SFB_BYTES_PER_PIXEL,
+    SFB_DEFAULT_SEM_FREE_NAME,
+    SFB_DEFAULT_SEM_READY_NAME,
+    SFB_DEFAULT_SHM_NAME,
+    SFB_FRAME_SIZE,
+    SFB_HEADER_FORMAT,
+    SFB_HEADER_SIZE,
+    SFB_HEIGHT,
+    SFB_MAGIC,
+    SFB_PIXEL_COUNT,
+    SFB_TOTAL_SIZE,
+    SFB_VERSION,
+    SFB_WIDTH,
+    FrameRenderer,
+    SfbHeader,
+    SharedFrameBufferError,
+    SharedFrameBufferReader,
+)
+
+__all__ = [
+    "SFB_WIDTH",
+    "SFB_HEIGHT",
+    "SFB_PIXEL_COUNT",
+    "SFB_BYTES_PER_PIXEL",
+    "SFB_FRAME_SIZE",
+    "SFB_MAGIC",
+    "SFB_VERSION",
+    "SFB_HEADER_FORMAT",
+    "SFB_HEADER_SIZE",
+    "SFB_TOTAL_SIZE",
+    "SFB_DEFAULT_SHM_NAME",
+    "SFB_DEFAULT_SEM_FREE_NAME",
+    "SFB_DEFAULT_SEM_READY_NAME",
+    "SfbHeader",
+    "SharedFrameBufferError",
+    "SharedFrameBufferReader",
+    "FrameRenderer",
+]
