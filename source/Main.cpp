@@ -5,6 +5,8 @@
 
 #include "Emulation/Controller.hpp"
 #include "SMB/SMBEngine.hpp"
+#include "Util/SharedControls.h"
+#include "Util/SharedFrameBuffer.h"
 #include "Util/Video.hpp"
 
 #include "Configuration.hpp"
@@ -17,6 +19,11 @@ static SDL_Texture* texture;
 static SDL_Texture* scanlineTexture;
 static SMBEngine* smbEngine = nullptr;
 static uint32_t renderBuffer[RENDER_WIDTH * RENDER_HEIGHT];
+static SharedFrameBuffer sharedFb;
+static bool sharedFbReady = false;
+static SharedControls sharedCtrl;
+static bool sharedCtrlReady = false;
+static constexpr Uint32 REMOTE_INPUT_TIMEOUT_MS = 500;
 
 /**
  * Load the Super Mario Bros. ROM image.
@@ -144,6 +151,32 @@ static bool initialize()
         SDL_PauseAudio(0);
     }
 
+    // Initialize POSIX shared memory IPC for external framebuffer/control consumers.
+    // Failure is non-fatal so the game remains playable in local-only mode.
+    SfbStatus fbStatus = sfb_create(&sharedFb, nullptr);
+    if (fbStatus != SFB_OK)
+    {
+        std::cerr << "Warning: sfb_create() failed (" << sfb_status_string(fbStatus)
+                  << "). Continuing without shared framebuffer output.\n";
+        sharedFbReady = false;
+    }
+    else
+    {
+        sharedFbReady = true;
+    }
+
+    ScStatus ctrlStatus = sc_create(&sharedCtrl, nullptr);
+    if (ctrlStatus != SC_OK)
+    {
+        std::cerr << "Warning: sc_create() failed (" << sc_status_string(ctrlStatus)
+                  << "). Continuing in local keyboard-only mode.\n";
+        sharedCtrlReady = false;
+    }
+    else
+    {
+        sharedCtrlReady = true;
+    }
+
     return true;
 }
 
@@ -152,6 +185,18 @@ static bool initialize()
  */
 static void shutdown()
 {
+    if (sharedFbReady)
+    {
+        sfb_close(&sharedFb);
+        sharedFbReady = false;
+    }
+
+    if (sharedCtrlReady)
+    {
+        sc_close(&sharedCtrl);
+        sharedCtrlReady = false;
+    }
+
     SDL_CloseAudio();
 
     SDL_DestroyTexture(scanlineTexture);
@@ -171,6 +216,12 @@ static void mainLoop()
     bool running = true;
     int progStartTime = SDL_GetTicks();
     int frame = 0;
+
+    ScButtonState remoteInput;
+    sc_clear_state(&remoteInput);
+    bool hasRemoteInput = false;
+    Uint32 lastRemoteInputMs = 0;
+
     while (running)
     {
         SDL_Event event;
@@ -195,16 +246,31 @@ static void mainLoop()
             }
         }
 
+        // Poll shared-memory controls without blocking; retain the last remote state
+        // briefly between writes and clear it after REMOTE_INPUT_TIMEOUT_MS so a
+        // disconnected Python process never leaves buttons stuck.
+        Uint32 nowTicks = SDL_GetTicks();
+        if (sharedCtrlReady && sc_try_read_state(&sharedCtrl, &remoteInput, nullptr) == SC_OK)
+        {
+            hasRemoteInput = true;
+            lastRemoteInputMs = nowTicks;
+        }
+        else if (hasRemoteInput && (nowTicks - lastRemoteInputMs) >= REMOTE_INPUT_TIMEOUT_MS)
+        {
+            hasRemoteInput = false;
+            sc_clear_state(&remoteInput);
+        }
+
         const Uint8* keys = SDL_GetKeyboardState(NULL);
         Controller& controller1 = engine.getController1();
-        controller1.setButtonState(BUTTON_A, keys[SDL_SCANCODE_X]);
-        controller1.setButtonState(BUTTON_B, keys[SDL_SCANCODE_Z]);
-        controller1.setButtonState(BUTTON_SELECT, keys[SDL_SCANCODE_BACKSPACE]);
-        controller1.setButtonState(BUTTON_START, keys[SDL_SCANCODE_RETURN]);
-        controller1.setButtonState(BUTTON_UP, keys[SDL_SCANCODE_UP]);
-        controller1.setButtonState(BUTTON_DOWN, keys[SDL_SCANCODE_DOWN]);
-        controller1.setButtonState(BUTTON_LEFT, keys[SDL_SCANCODE_LEFT]);
-        controller1.setButtonState(BUTTON_RIGHT, keys[SDL_SCANCODE_RIGHT]);
+        controller1.setButtonState(BUTTON_A,      keys[SDL_SCANCODE_X]         || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_A)));
+        controller1.setButtonState(BUTTON_B,      keys[SDL_SCANCODE_Z]         || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_B)));
+        controller1.setButtonState(BUTTON_SELECT, keys[SDL_SCANCODE_BACKSPACE] || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_SELECT)));
+        controller1.setButtonState(BUTTON_START,  keys[SDL_SCANCODE_RETURN]    || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_START)));
+        controller1.setButtonState(BUTTON_UP,     keys[SDL_SCANCODE_UP]        || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_UP)));
+        controller1.setButtonState(BUTTON_DOWN,   keys[SDL_SCANCODE_DOWN]      || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_DOWN)));
+        controller1.setButtonState(BUTTON_LEFT,   keys[SDL_SCANCODE_LEFT]      || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_LEFT)));
+        controller1.setButtonState(BUTTON_RIGHT,  keys[SDL_SCANCODE_RIGHT]     || (hasRemoteInput && sc_get_button(&remoteInput, BUTTON_RIGHT)));
 
         if (keys[SDL_SCANCODE_R])
         {
@@ -224,6 +290,11 @@ static void mainLoop()
 
         engine.update();
         engine.render(renderBuffer);
+
+        if (sharedFbReady)
+        {
+            sfb_try_write_argb_frame(&sharedFb, renderBuffer, nullptr);
+        }
 
         SDL_UpdateTexture(texture, NULL, renderBuffer, sizeof(uint32_t) * RENDER_WIDTH);
 

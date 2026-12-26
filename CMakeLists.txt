@@ -16,6 +16,8 @@ set(SOURCE_FILES
     source/SMB/SMB.cpp
     source/SMB/SMBData.cpp
     source/SMB/SMBEngine.cpp
+    source/Util/SharedControls.c
+    source/Util/SharedFrameBuffer.c
     source/Util/Video.cpp)
 
 find_package(SDL2 REQUIRED)
@@ -24,6 +26,6 @@ find_package(Boost REQUIRED)
 include_directories(${Boost_INCLUDE_DIRS})
 
 add_executable(smbc ${SOURCE_FILES})
-target_link_libraries(smbc ${SDL2_LIBRARY} ${SDL2_LIBRARIES})
+target_link_libraries(smbc ${SDL2_LIBRARY} ${SDL2_LIBRARIES} rt pthread)
 
 add_dependencies(smbc codegen)
