@@ -1,17 +1,19 @@
 """Public exports for the SuperMarioBros-C AI application package.
 
 Uses lazy attribute resolution (PEP 562) so importing ``AI.controller`` does
-not pull in ``renderer`` or ``numpy``, and importing ``AI.renderer`` does not
-pull in ``controller`` or ``pygame``.
+not pull in ``renderer`` or ``numpy``, importing ``AI.keyboard`` does not pull
+in ``renderer``, ``numpy``, or ``pygame``, and importing ``AI.renderer`` does
+not pull in ``controller``, ``keyboard``, or ``pygame``.
 """
 
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .controller import Controller, ControllerButton
+    from .keyboard import Keyboard
     from .renderer import Renderer
 
-__all__ = ["Renderer", "Controller", "ControllerButton"]
+__all__ = ["Renderer", "Controller", "ControllerButton", "Keyboard"]
 
 
 def __getattr__(name: str) -> Any:
@@ -42,4 +44,7 @@ def __getattr__(name: str) -> Any:
     if name == "ControllerButton":
         from .controller import ControllerButton
         return ControllerButton
+    if name == "Keyboard":
+        from .keyboard import Keyboard
+        return Keyboard
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

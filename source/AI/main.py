@@ -1,13 +1,20 @@
 """Main entry point coordinating the Super Mario Bros AI loop.
 
-Orchestrates the independent ``Renderer`` and ``Controller`` packages solely
-through their public interfaces — no shared-memory, semaphore, or Pygame details
-live in this file.
+Orchestrates the independent ``Renderer``, ``Controller``, and ``Keyboard``
+packages solely through their public interfaces — no shared-memory, semaphore,
+or Pygame details live in this file.
+
+Control modes:
+    - ``manual`` (default): Physical keyboard inputs read from the renderer's
+      Pygame window are forwarded to ``Controller.update()``. ``predict_action``
+      is **not** called.
+    - ``ai``: ``predict_action(frame)`` produces the action vector forwarded to
+      ``Controller.update()``. Keyboard gameplay keys are **not** read.
 
 Single-producer, single-consumer (SPSC) guarantee:
     Each loop iteration calls ``renderer.read_frame()`` exactly once, then
-    passes that exact same ``(240, 256)`` grayscale NumPy frame to both the
-    neural network (``predict_action``) and the live viewer (``renderer.render``).
+    passes that exact same ``(240, 256)`` grayscale NumPy frame to the active
+    control source (in ``ai`` mode) and the live viewer (``renderer.render``).
 """
 
 from __future__ import annotations
@@ -20,7 +27,10 @@ from typing import Optional, Sequence
 import numpy as np
 
 from .controller.controller import Controller
+from .keyboard.keyboard import Keyboard
 from .renderer.renderer import Renderer
+
+CONTROL_MODES = ("manual", "ai")
 
 
 def predict_action(frame: np.ndarray) -> Sequence[float]:
@@ -103,7 +113,51 @@ def _ensure_connected(
     return True
 
 
+def select_button_states(
+    mode: str,
+    frame: np.ndarray,
+    keyboard: Optional[Keyboard],
+) -> Sequence[float | int]:
+    """
+    Choose the single button-state vector to send for the current frame.
+
+    Keeps manual keyboard control and neural-network control strictly mutually
+    exclusive so only one authoritative state is sent to ``Controller.update()``
+    per iteration and new control modes can be added cleanly in one place.
+
+    Args:
+        mode (str): Active control mode (``"manual"`` or ``"ai"``).
+        frame (np.ndarray): Current ``(240, 256)`` ``uint8`` grayscale frame.
+        keyboard (Optional[Keyboard]): Active ``Keyboard`` instance (required
+            in ``"manual"`` mode; unused in ``"ai"`` mode).
+
+    Returns:
+        Sequence[float | int]: Eight button states/scores aligned with
+        ``ControllerButton`` indices 0..7.
+
+    Raises:
+        ValueError: If ``mode`` is unsupported or ``keyboard`` is missing in
+            ``"manual"`` mode.
+
+    Side Effects:
+        Reads live keyboard state in ``"manual"`` mode, or invokes
+        ``predict_action(frame)`` in ``"ai"`` mode.
+
+    Used By:
+        ``run_application()``:
+        Separates control-source selection from the shared IPC update path.
+    """
+    if mode == "manual":
+        if keyboard is None:
+            raise ValueError("Keyboard instance is required in 'manual' mode.")
+        return keyboard.get_pressed_buttons()
+    if mode == "ai":
+        return predict_action(frame)
+    raise ValueError(f"Unsupported control mode: {mode!r} (expected one of {CONTROL_MODES})")
+
+
 def run_application(
+    mode: str = "manual",
     scale: int = 3,
     timeout_ms: int = 50,
     view_only: bool = False,
@@ -112,9 +166,11 @@ def run_application(
     action_threshold: float = 0.5,
 ) -> int:
     """
-    Initialize components, execute the main AI/display loop, and clean up.
+    Initialize components, execute the main control/display loop, and clean up.
 
     Args:
+        mode (str): Control mode — ``"manual"`` (keyboard) or ``"ai"`` (neural
+            network via ``predict_action``). Defaults to ``"manual"``.
         scale (int): Initial window scale factor applied to ``256x240``.
         timeout_ms (int): Frame read timeout in milliseconds per loop poll.
         view_only (bool): If ``True``, skip connecting/sending controller inputs.
@@ -127,29 +183,37 @@ def run_application(
         int: Process exit code (``0`` on clean shutdown).
 
     Raises:
-        None (``KeyboardInterrupt`` is handled gracefully with resource cleanup).
+        ValueError: If ``mode`` is not one of ``CONTROL_MODES``.
 
     Side Effects:
         Opens the renderer window, connects to the game's shared memory IPC,
-        sends controller updates (unless ``view_only``), releases all remote
-        buttons on exit, and closes local handles without unlinking IPC objects.
+        reads keyboard input (in ``manual`` mode) or runs ``predict_action``
+        (in ``ai`` mode), sends one ``Controller.update()`` per frame (unless
+        ``view_only``), releases all remote buttons on exit with a short
+        timeout, and closes all local handles without unlinking IPC objects.
 
     Used By:
         ``main()``:
-        Central orchestration loop connecting frames, model inference,
+        Central orchestration loop connecting frames, input source selection,
         controller actions, and live display.
     """
+    if mode not in CONTROL_MODES:
+        raise ValueError(f"Unsupported control mode: {mode!r} (expected one of {CONTROL_MODES})")
+
     renderer_kwargs = {"scale": scale}
     if shm_name is not None:
         renderer_kwargs["shm_name"] = shm_name
     renderer = Renderer(**renderer_kwargs)
 
     controller: Optional[Controller] = None
+    keyboard: Optional[Keyboard] = None
     if not view_only:
         controller_kwargs = {"threshold": action_threshold}
         if ctrl_shm_name is not None:
             controller_kwargs["shm_name"] = ctrl_shm_name
         controller = Controller(**controller_kwargs)
+        if mode == "manual":
+            keyboard = Keyboard()
 
     renderer.start()
     try:
@@ -164,16 +228,20 @@ def run_application(
             frame, frame_id = result
 
             if controller is not None:
-                action = predict_action(frame)
-                controller.update(action)
+                button_states = select_button_states(mode, frame, keyboard)
+                controller.update(button_states)
 
             renderer.render(frame, frame_id=frame_id)
     except KeyboardInterrupt:
         pass
     finally:
+        # Release any held remote buttons before tearing down handles so Mario
+        # stops immediately when the Python window closes (Esc, q, close, Ctrl+C).
         if controller is not None:
-            controller.release_all()
+            controller.release_all(timeout_ms=100)
             controller.close()
+        if keyboard is not None:
+            keyboard.close()
         renderer.close()
 
     return 0
@@ -200,7 +268,13 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         Configures window scale, IPC names, timeout, and viewer-only mode.
     """
     parser = argparse.ArgumentParser(
-        description="Run the Super Mario Bros AI loop (renderer + controller)."
+        description="Run the Super Mario Bros Python app (manual keyboard or AI mode)."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=CONTROL_MODES,
+        default="manual",
+        help="Control source: 'manual' (keyboard) or 'ai' (neural network). Default: manual.",
     )
     parser.add_argument(
         "--scale",
@@ -260,6 +334,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     """
     args = _parse_args(argv)
     return run_application(
+        mode=args.mode,
         scale=args.scale,
         timeout_ms=args.timeout_ms,
         view_only=args.view_only,
